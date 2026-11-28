@@ -454,34 +454,16 @@
                 </div>
             </div>
 
-            <div id="extruderSelection" style="display: none; background: var(--info-light); border-left: 4px solid var(--info); padding: 15px; margin: 15px 0; border-radius: var(--radius-sm);">
-                <strong>🔧 Multi-Extruder Detected!</strong>
-                <p style="margin: 10px 0;">Your G-code uses multiple extruders. Which extruder should we modify?</p>
-                <div style="display: flex; gap: 15px; margin-top: 10px;">
-                    <label style="display: flex; align-items: center; cursor: pointer;">
-                        <input type="radio" name="extruderChoice" value="all" checked style="width: auto; margin-right: 5px;">
-                        <span>All Extruders</span>
-                    </label>
-                    <label style="display: flex; align-items: center; cursor: pointer;">
-                        <input type="radio" name="extruderChoice" value="T0" style="width: auto; margin-right: 5px;">
-                        <span>T0 (Extruder 0)</span>
-                    </label>
-                    <label style="display: flex; align-items: center; cursor: pointer;">
-                        <input type="radio" name="extruderChoice" value="T1" style="width: auto; margin-right: 5px;">
-                        <span>T1 (Extruder 1)</span>
-                    </label>
-                </div>
-                <small style="display: block; margin-top: 10px; color: var(--text-secondary);">
-                    <strong>Tip:</strong> Select "All Extruders" if you want all hotends to change together (common for IDEX printers).
-                </small>
-            </div>
+            <p>Upload a complete Cura Marlin export for one tower and one hotend (T0), with layer comments intact.
+                The start temperature applies at the first printed tower section, after the slicer's original start code.
+                Keep all temperatures within your printer and filament limits.</p>
 
             <div id="gcodeDropZone" class="upload-zone">
                 <div style="font-size: 3em; margin-bottom: 10px;">🌡️</div>
                 <div style="font-size: 1.2em; font-weight: 600;">Click or Drag G-code Here</div>
-                <div style="font-size: 0.9em; margin-top: 10px; opacity: 0.8;">Accepts .gcode, .g files</div>
+                <div style="font-size: 0.9em; margin-top: 10px; opacity: 0.8;">Accepts .gcode, .g, .gco, .nc files</div>
             </div>
-            <input type="file" id="gcodeUpload" accept=".gcode,.g" style="display: none;">
+            <input type="file" id="gcodeUpload" accept=".gcode,.g,.gco,.nc" style="display: none;">
             
             <div id="uploadStatus" style="display: none; margin-top: 15px; padding: 15px; border-radius: var(--radius-sm);"></div>
 
@@ -725,6 +707,7 @@ M84 ; Disable steppers"></textarea>
     <!-- Scripts -->
     <script src="../assets/js/navigation.js"></script>
     
+    <script src="upload-modifier.js"></script>
     <script>
         // Material presets with safety ranges
         const materialPresets = {
@@ -1038,53 +1021,45 @@ M84 ; Disable steppers"></textarea>
         let modifiedGcodeContent = '';
         let originalFilename = '';
         
+        let uploadRevision = 0;
+
+        function clearModifiedUpload() {
+            modifiedGcodeContent = '';
+            document.getElementById('modifiedResults').style.display = 'none';
+        }
+
         function processGcodeFile(file) {
+            const revision = ++uploadRevision;
+            clearModifiedUpload();
             originalFilename = file.name;
-            
-            // File validation before processing
-            const validationResult = validateFile(file);
-            if (!validationResult.valid) {
-                showUploadStatus('ERROR: ' + validationResult.error, 'error');
+
+            const validation = validateFile(file);
+            if (!validation.valid) {
+                showUploadStatus('ERROR: ' + validation.error, 'error');
                 return;
             }
-            
-            // Show any warnings
-            if (validationResult.warning) {
-                showUploadStatus('WARNING: ' + validationResult.warning, 'info');
-            }
-            
+            showUploadStatus(validation.warning || 'Reading G-code…', 'info');
             const reader = new FileReader();
-            
+
             reader.onerror = function() {
-                showUploadStatus('ERROR: Failed to read file. File may be corrupted.', 'error');
-            };
-            
-            reader.onload = function(e) {
-                try {
-                    const gcodeContent = e.target.result;
-                    
-                    // Validate G-code content
-                    const contentValidation = validateGcodeContent(gcodeContent);
-                    if (!contentValidation.valid) {
-                        showUploadStatus('ERROR: ' + contentValidation.error, 'error');
-                        return;
-                    }
-                    
-                    if (contentValidation.warning) {
-                        showUploadStatus('WARNING: ' + contentValidation.warning + ' Proceeding with modification...', 'info');
-                        setTimeout(() => modifyGcode(gcodeContent), 1500);
-                    } else {
-                        showUploadStatus('Processing G-code...', 'info');
-                        modifyGcode(gcodeContent);
-                    }
-                } catch (error) {
-                    showUploadStatus('ERROR: Failed to process file. ' + error.message, 'error');
+                if (revision === uploadRevision) {
+                    showUploadStatus('ERROR: Failed to read file.', 'error');
                 }
             };
-            
-            reader.readAsText(file);
+
+            reader.onload = function() {
+                if (revision !== uploadRevision) return;
+                try {
+                    const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(reader.result);
+                    modifyGcode(content);
+                } catch (error) {
+                    clearModifiedUpload();
+                    showUploadStatus('ERROR: ' + error.message, 'error');
+                }
+            };
+            reader.readAsArrayBuffer(file);
         }
-        
+
         // File validation function
         function validateFile(file) {
             const result = { valid: true, error: null, warning: null };
@@ -1121,172 +1096,19 @@ M84 ; Disable steppers"></textarea>
             return result;
         }
         
-        // G-code content validation function
-        function validateGcodeContent(content) {
-            const result = { valid: true, error: null, warning: null, hasMultiExtruder: false };
-            
-            // Check if content is empty
-            if (!content || content.trim().length === 0) {
-                result.valid = false;
-                result.error = 'File is empty or contains no readable content.';
-                return result;
-            }
-            
-            // Check for G-code commands (G0/G1)
-            const hasGcodeCommands = /[Gg][01]\s/.test(content);
-            if (!hasGcodeCommands) {
-                result.valid = false;
-                result.error = 'File does not appear to contain valid G-code. No G0 or G1 movement commands found.';
-                return result;
-            }
-            
-            // Check for Z movements
-            const hasZMovements = /[Zz]([\d.]+)/.test(content);
-            if (!hasZMovements) {
-                result.valid = false;
-                result.error = 'No Z-axis movements detected. Cannot determine layer heights for temperature changes.';
-                return result;
-            }
-            
-            // Check for multi-extruder tool changes
-            const hasToolChanges = /^T[01]\s*$/m.test(content) || /^T[01]\s*;/m.test(content);
-            if (hasToolChanges) {
-                result.hasMultiExtruder = true;
-                // Show extruder selection UI
-                document.getElementById('extruderSelection').style.display = 'block';
-            } else {
-                // Hide extruder selection if previously shown
-                document.getElementById('extruderSelection').style.display = 'none';
-            }
-            
-            // Check if file appears complete (has end commands)
-            const hasEndCommands = /M104\s+S0|M140\s+S0|M107|M84|M2|M30/.test(content);
-            if (!hasEndCommands) {
-                result.warning = 'File may be incomplete (no end commands detected). Ensure this is the full G-code file.';
-            }
-            
-            return result;
-        }
-        
-        // Global array to store modification details for preview
-        let modificationDetails = [];
-        
         function modifyGcode(gcodeContent) {
-            const startTemp = parseFloat(document.getElementById('uploadStartTemp').value);
-            const endTemp = parseFloat(document.getElementById('uploadEndTemp').value);
-            const tempStep = parseFloat(document.getElementById('uploadTempStep').value);
-            const sectionHeight = parseFloat(document.getElementById('uploadSectionHeight').value);
-            
-            // Get extruder choice (for multi-extruder support)
-            const extruderChoice = document.querySelector('input[name="extruderChoice"]:checked')?.value || 'all';
-            
-            // Reset modification details
-            modificationDetails = [];
-            
-            if (startTemp <= endTemp) {
-                showUploadStatus('ERROR: Start temperature must be higher than end temperature!', 'error');
-                return;
-            }
-            
-            const temperatures = [];
-            for (let temp = startTemp; temp >= endTemp; temp -= tempStep) {
-                temperatures.push(temp);
-            }
-            
-            const lines = gcodeContent.split('\n');
-            const modifiedLines = [];
-            let currentZ = 0;
-            let lastZ = 0;
-            let tempIndex = 0;
-            let insertedTemps = 0;
-            
-            // Floating point tolerance for Z-height comparisons (±0.01mm)
-            const Z_TOLERANCE = 0.01;
-            
-            // Helper function to calculate section number with floating point tolerance
-            function calculateSection(zHeight) {
-                // Round to avoid floating point precision issues
-                // Add small epsilon before division to handle edge cases
-                return Math.floor((zHeight + Z_TOLERANCE / 2) / sectionHeight);
-            }
-            
-            // Helper function to generate temp command based on extruder choice
-            function generateTempCommand(temp) {
-                if (extruderChoice === 'all') {
-                    return 'M104 S' + temp + ' ; Set all extruders';
-                } else if (extruderChoice === 'T0') {
-                    return 'M104 T0 S' + temp + ' ; Set T0 (Extruder 0)';
-                } else if (extruderChoice === 'T1') {
-                    return 'M104 T1 S' + temp + ' ; Set T1 (Extruder 1)';
-                } else {
-                    return 'M104 S' + temp;
-                }
-            }
-            
-            modifiedLines.push('; Modified by Temperature Tower Generator');
-            modifiedLines.push('; Temperature range: ' + startTemp + '°C to ' + endTemp + '°C');
-            modifiedLines.push('; Section height: ' + sectionHeight + 'mm (with ±' + Z_TOLERANCE + 'mm tolerance)');
-            if (extruderChoice !== 'all') {
-                modifiedLines.push('; Target extruder: ' + extruderChoice);
-            }
-            modifiedLines.push('');
-            
-            for (let i = 0; i < lines.length; i++) {
-                const line = lines[i].trim();
-                
-                if (line.startsWith('G0') || line.startsWith('G1')) {
-                    const zMatch = line.match(/Z([\d.]+)/);
-                    if (zMatch) {
-                        currentZ = parseFloat(zMatch[1]);
-                        
-                        // Use tolerance-based section calculation
-                        const currentSection = calculateSection(currentZ);
-                        const lastSection = calculateSection(lastZ);
-                        
-                        // Check if we've crossed into a new section
-                        if (currentSection > lastSection && tempIndex < temperatures.length) {
-                            const sectionZHeight = (currentSection * sectionHeight).toFixed(2);
-                            
-                            // Store modification details for preview
-                            modificationDetails.push({
-                                section: tempIndex + 1,
-                                totalSections: temperatures.length,
-                                temperature: temperatures[tempIndex],
-                                targetZ: parseFloat(sectionZHeight),
-                                actualZ: currentZ,
-                                lineNumber: modifiedLines.length + 6, // +6 for the header comments
-                                extruder: extruderChoice
-                            });
-                            
-                            modifiedLines.push('; ========================================');
-                            modifiedLines.push('; Section ' + (tempIndex + 1) + ' of ' + temperatures.length);
-                            modifiedLines.push('; Temperature: ' + temperatures[tempIndex] + '°C');
-                            modifiedLines.push('; Target Z: ' + sectionZHeight + 'mm (Actual Z: ' + currentZ.toFixed(2) + 'mm)');
-                            modifiedLines.push('; ========================================');
-                            modifiedLines.push(generateTempCommand(temperatures[tempIndex]));
-                            insertedTemps++;
-                            tempIndex++;
-                        }
-                        
-                        lastZ = currentZ;
-                    }
-                }
-                
-                modifiedLines.push(lines[i]);
-            }
-            
-            modifiedGcodeContent = modifiedLines.join('\n');
-            
-            if (insertedTemps === 0) {
-                showUploadStatus('ERROR: Could not detect layer changes!', 'error');
-                return;
-            }
-            
-            showUploadStatus('SUCCESS: Inserted ' + insertedTemps + ' temperature changes!', 'success');
-            
-            // Build detailed summary with modification preview
-            let summaryHTML = '<strong>📄 File:</strong> ' + originalFilename + ' | <strong>🔧 Changes Inserted:</strong> ' + insertedTemps + '<br><br>';
-            
+            clearModifiedUpload();
+            const value = id => Number(document.getElementById(id).value);
+            const { content, details } = temperatureTowerUpload.plan(gcodeContent, {
+                startTemp: value('uploadStartTemp'),
+                endTemp: value('uploadEndTemp'),
+                tempStep: value('uploadTempStep'),
+                sectionHeight: value('uploadSectionHeight')
+            });
+
+            let summaryHTML = '<strong>📄 File:</strong> <span id="modifiedFilename"></span>' +
+                ' | <strong>🔧 Changes Inserted:</strong> ' + details.length + '<br><br>';
+
             // Add detailed modification preview table
             summaryHTML += '<div style="background: var(--info-light); border: 2px solid var(--info); border-radius: var(--radius-sm); padding: 15px; margin: 15px 0;">';
             summaryHTML += '<strong style="font-size: 1.1em;">📍 Temperature Insertion Points:</strong>';
@@ -1300,7 +1122,7 @@ M84 ; Disable steppers"></textarea>
             summaryHTML += '<th style="padding: 8px; text-align: center; border: 1px solid var(--border);">📝 Line #</th>';
             summaryHTML += '</tr></thead><tbody>';
             
-            modificationDetails.forEach(function(detail) {
+            details.forEach(function(detail) {
                 const zDiff = Math.abs(detail.actualZ - detail.targetZ);
                 const zDiffColor = zDiff < 0.1 ? 'var(--success)' : zDiff < 0.5 ? 'var(--warning)' : 'var(--error)';
                 
@@ -1322,6 +1144,9 @@ M84 ; Disable steppers"></textarea>
             summaryHTML += '</div>';
             
             document.getElementById('modifiedSummary').innerHTML = summaryHTML;
+            document.getElementById('modifiedFilename').textContent = originalFilename;
+            modifiedGcodeContent = content;
+            showUploadStatus('SUCCESS: Inserted all ' + details.length + ' temperature changes.', 'success');
             document.getElementById('modifiedResults').style.display = 'block';
         }
         
@@ -1335,7 +1160,7 @@ M84 ; Disable steppers"></textarea>
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = originalFilename.replace(/\.(gcode|g)$/i, '_temp_tower.$1') || 'modified_temp_tower.gcode';
+            a.download = originalFilename.replace(/\.(gcode|g|gco|nc)$/i, '_temp_tower.$1') || 'modified_temp_tower.gcode';
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
